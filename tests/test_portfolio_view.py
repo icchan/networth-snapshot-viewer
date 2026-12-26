@@ -5,6 +5,7 @@ from helpers import check
 
 from portfolio_view import (
     build_asset_rows,
+    build_currency_mix_rows,
     build_pie_frames,
     build_snapshot_editor_rows,
     build_snapshot_trend_rows,
@@ -14,7 +15,7 @@ from portfolio_view import (
     snapshot_month_options,
     whole,
 )
-from snapshots import load
+from snapshots import load, portfolio_from_dict
 
 
 @pytest.fixture
@@ -317,6 +318,65 @@ def test_snapshot_type_rows_include_a_distinct_live_estimate(personal, currency,
         "live total uses selected currency and exclusions",
         sum(row["value"] for row in live_rows)
         == pytest.approx(personal.total_in(latest, currency, only=included)),
+    )
+
+
+def test_currency_mix_rows_use_signed_net_total_shares():
+    portfolio = portfolio_from_dict(
+        {
+            "currencies": ["AUD", "USD"],
+            "assets": [
+                {"key": "cash", "type": "cash", "currency": "AUD"},
+                {"key": "debt", "type": "cash", "currency": "USD"},
+            ],
+            "snapshots": [
+                {
+                    "date": "2026-01-01",
+                    "fx": {"AUD": {"AUD": 1, "USD": 0.5}, "USD": {"AUD": 2, "USD": 1}},
+                    "assets": [
+                        {"ref": "cash", "value": 100},
+                        {"ref": "debt", "value": -20},
+                    ],
+                },
+                {
+                    "date": "2026-02-01",
+                    "fx": {"AUD": {"AUD": 1, "USD": 0.5}, "USD": {"AUD": 2, "USD": 1}},
+                    "assets": [
+                        {"ref": "cash", "value": 100},
+                        {"ref": "debt", "value": -50},
+                    ],
+                },
+            ],
+        },
+        "mix",
+    )
+    snapshots = portfolio.snapshots
+    included = {spec.key for spec in portfolio.specs}
+    rows = build_currency_mix_rows(
+        portfolio, snapshots, portfolio.specs, included, "AUD", live=snapshots[0]
+    )
+
+    by_date: dict[str, list[dict]] = {}
+    for row in rows:
+        by_date.setdefault(row["date"], []).append(row)
+    check("zero net-total date has no undefined mix", "2026-02-01" not in by_date)
+    check("live copy is labelled separately", "Today (live)" in by_date)
+    for date, date_rows in by_date.items():
+        check(
+            f"{date} signed shares sum to 100%",
+            sum(row["share"] for row in date_rows) == pytest.approx(1),
+        )
+    recorded = {row["currency"]: row for row in by_date["2026-01-01"]}
+    check("positive currency can exceed 100% of net total", recorded["AUD"]["share"] > 1)
+    check("liabilities remain a negative net contribution", recorded["USD"]["share"] < 0)
+    excluded = build_currency_mix_rows(portfolio, snapshots, portfolio.specs, {"cash"}, "AUD")
+    check(
+        "shares reflect selected assets only",
+        len(excluded) == 4
+        and all(
+            row["share"] == pytest.approx(1 if row["currency"] == "AUD" else 0) for row in excluded
+        )
+        and {row["date"] for row in excluded} == {"2026-01-01", "2026-02-01"},
     )
 
 

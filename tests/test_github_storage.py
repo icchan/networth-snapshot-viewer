@@ -8,6 +8,7 @@ from helpers import check
 
 import github_storage
 from github_storage import GitHubStorageError
+from snapshots import Portfolio, Snapshot, portfolio_from_dict
 
 
 class FakeResponse:
@@ -122,6 +123,43 @@ def test_save_updates_existing_file_with_current_sha(monkeypatch):
     )
     update = next(call for call in calls if call[0] == "PUT")
     check("updating sends the current file SHA", update[2]["json"]["sha"] == "current-sha")
+
+
+@pytest.mark.parametrize("current_sha", [None, "current-sha"])
+def test_save_round_trips_snapshot_fx(monkeypatch, current_sha):
+    saved = {}
+    rates = {
+        "AUD": {"AUD": 1.0, "JPY": 111.91, "USD": 0.7148},
+        "JPY": {"AUD": 0.008936, "JPY": 1.0, "USD": 0.006387},
+        "USD": {"AUD": 1.399, "JPY": 156.56, "USD": 1.0},
+    }
+    portfolio = Portfolio(
+        currencies=["AUD", "JPY", "USD"],
+        snapshots=[Snapshot(date="2026-12-01", fx=rates)],
+    )
+
+    def request(method, url, **kwargs):
+        if method == "GET" and url.endswith("/streamlit-portfolio-data"):
+            return FakeResponse(200, {"default_branch": "main"})
+        if method == "GET" and url.endswith("/personal.yaml"):
+            if current_sha is None:
+                return FakeResponse(404, {"message": "Not Found"})
+            return FakeResponse(200, {"sha": current_sha})
+        if method == "PUT" and url.endswith("/personal.yaml"):
+            saved.update(kwargs["json"])
+            return FakeResponse(200)
+        raise AssertionError(f"unexpected API call: {method} {url}")
+
+    monkeypatch.setattr(github_storage.requests, "request", request)
+    github_storage.save_portfolio("token", "personal", portfolio.to_dict(), username="owner")
+
+    content = base64.b64decode(saved["content"]).decode("utf-8")
+    restored = portfolio_from_dict(yaml.safe_load(content), "personal")
+    check("snapshot dates and frozen FX survive saving", restored.snapshots == portfolio.snapshots)
+    check(
+        "FX rows retain compact YAML format", "AUD: {AUD: 1.0, JPY: 111.91, USD: 0.7148}" in content
+    )
+    check("existing file SHA is preserved", saved.get("sha") == current_sha)
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ from urllib.parse import quote
 import requests
 import yaml
 
-from snapshots import PortfolioError, check_handle
+from snapshots import PortfolioDumper, PortfolioError, check_handle
 
 GITHUB_API_URL = "https://api.github.com"
 REPOSITORY_NAME = "streamlit-portfolio-data"
@@ -234,8 +234,9 @@ def save_portfolio(
         raise GitHubStorageError(f"GitHub returned an invalid file response for {handle}.yaml.")
 
     try:
-        content = yaml.safe_dump(
+        content = yaml.dump(
             portfolio_data,
+            Dumper=PortfolioDumper,
             sort_keys=False,
             allow_unicode=True,
         ).encode("utf-8")

@@ -320,6 +320,58 @@ def build_snapshot_type_rows(
     return rows
 
 
+def build_currency_mix_rows(
+    portfolio: Portfolio,
+    snapshots: Sequence[Snapshot],
+    specs: Sequence[AssetSpec],
+    included: set[str],
+    target: str,
+    *,
+    live: Snapshot | None = None,
+) -> list[dict]:
+    """Build signed source-currency shares of each complete, nonzero net total."""
+    observations = [(snapshot, False) for snapshot in sorted(snapshots, key=lambda item: item.date)]
+    if live is not None:
+        try:
+            portfolio.total_in(live, target, only=included)
+        except SnapshotError:
+            pass
+        else:
+            observations.append((live, True))
+
+    rows = []
+    for snapshot, is_live in observations:
+        try:
+            total = portfolio.total_in(snapshot, target, only=included)
+        except SnapshotError:
+            continue
+        if total == 0:
+            continue
+
+        values_by_currency = dict.fromkeys(portfolio.currencies, 0.0)
+        for spec in specs:
+            if spec.key not in included:
+                continue
+            value = portfolio.value_in(snapshot, spec.key, target)
+            if value is not None:
+                values_by_currency[spec.currency] += value
+
+        date_label = "Today (live)" if is_live else snapshot.date
+        rows.extend(
+            {
+                "date": date_label,
+                "as_of": snapshot.date,
+                "status": "Live estimate" if is_live else "Recorded snapshot",
+                "currency": source,
+                "value": value,
+                "share": value / total,
+                "total": total,
+            }
+            for source, value in values_by_currency.items()
+        )
+    return rows
+
+
 def build_snapshot_trend_rows(totals: dict[str, float | None]) -> list[dict]:
     """Fit historical net totals against elapsed days, omitting incomplete snapshots."""
     observations = sorted((on, total) for on, total in totals.items() if total is not None)

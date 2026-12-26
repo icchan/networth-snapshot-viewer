@@ -225,15 +225,15 @@ class _FlowMap(dict):
     """A mapping written in YAML flow style, for dense numeric tables."""
 
 
-class _Dumper(yaml.SafeDumper):
-    """Dumps :class:`_FlowMap` inline, everything else as usual."""
+class PortfolioDumper(yaml.SafeDumper):
+    """Safely dump portfolio mappings, keeping FX rows inline."""
 
 
 def _flow_representer(dumper, data):
     return dumper.represent_mapping("tag:yaml.org,2002:map", data, flow_style=True)
 
 
-_Dumper.add_representer(_FlowMap, _flow_representer)
+PortfolioDumper.add_representer(_FlowMap, _flow_representer)
 
 
 @dataclass(frozen=True)
@@ -844,7 +844,7 @@ def save(
     path.write_text(
         yaml.dump(
             portfolio.to_dict(),
-            Dumper=_Dumper,
+            Dumper=PortfolioDumper,
             sort_keys=False,
             default_flow_style=False,
             width=100,

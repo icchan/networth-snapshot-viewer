@@ -23,6 +23,7 @@ from fx import FxError
 from labels import TYPE_EMOJI, row_label
 from portfolio_view import (
     build_asset_rows,
+    build_currency_mix_rows,
     build_currency_rows,
     build_pie_frames,
     build_snapshot_editor_rows,
@@ -461,7 +462,12 @@ def render_live_status(
 
 
 def render_snapshot_type_chart(
-    rows: list[dict], snapshot_dates: list[str], currency: str, alt, trend_rows: list[dict]
+    rows: list[dict],
+    snapshot_dates: list[str],
+    currency: str,
+    alt,
+    trend_rows: list[dict],
+    totals: dict[str, float | None],
 ):
     if not rows or alt is None:
         return
@@ -498,6 +504,24 @@ def render_snapshot_type_chart(
             ],
         )
     )
+    bar_tops: dict[str, float] = {}
+    for row in rows:
+        bar_tops[row["date"]] = bar_tops.get(row["date"], 0) + max(row["value"], 0)
+    total_labels = []
+    for date, total in totals.items():
+        chart_date = "Today (live)" if date == TODAY_COL else date
+        if total is not None and chart_date in bar_tops:
+            total_labels.append({"date": chart_date, "top": bar_tops[chart_date], "total": total})
+    labels = (
+        alt.Chart(pd.DataFrame(total_labels))
+        .mark_text(dy=-10, fontSize=11, fontWeight="bold", color="#4b5563")
+        .encode(
+            x=snapshot_axis,
+            y=alt.Y("top:Q", axis=None),
+            text=alt.Text("total:Q", format=",.0f"),
+        )
+    )
+    chart = chart + labels
     if trend_rows:
         trend = (
             alt.Chart(pd.DataFrame(trend_rows))
@@ -519,9 +543,49 @@ def render_snapshot_type_chart(
 
 
 def render_currency_totals(
-    rows: list[dict], currencies: list[str], live_present: bool, has_exclusions: bool
+    rows: list[dict],
+    currencies: list[str],
+    live_present: bool,
+    has_exclusions: bool,
+    mix_rows: list[dict],
+    currency: str,
+    alt,
 ):
     st.subheader("Total in each currency")
+    if mix_rows and alt is not None:
+        mix = (
+            alt.Chart(pd.DataFrame(mix_rows))
+            .mark_area(interpolate="linear", opacity=0.82)
+            .encode(
+                x=alt.X(
+                    "date:O",
+                    sort=[row["date"] for row in mix_rows if row["currency"] == currencies[0]],
+                    title="Snapshot",
+                    axis=alt.Axis(labelAngle=0),
+                ),
+                y=alt.Y(
+                    "share:Q",
+                    stack="zero",
+                    title=f"Share of net total ({currency})",
+                    axis=alt.Axis(format=".0%"),
+                ),
+                color=alt.Color("currency:N", title="Asset currency"),
+                tooltip=[
+                    alt.Tooltip("date:O", title="Snapshot"),
+                    alt.Tooltip("currency:N", title="Asset currency"),
+                    alt.Tooltip("value:Q", format=",.0f", title=f"Contribution ({currency})"),
+                    alt.Tooltip("share:Q", format=".1%", title="Share of net total"),
+                    alt.Tooltip("total:Q", format=",.0f", title=f"Net total ({currency})"),
+                ],
+            )
+            .properties(title="Net-total share by asset currency", height=220)
+        )
+        st.altair_chart(mix, use_container_width=True)
+        st.caption(
+            "Each band is a signed contribution in the asset's original currency, converted to "
+            f"{currency} and divided by that date's net total. Shares sum to 100%; liabilities "
+            "appear as negative shares. Zero or unavailable net totals are omitted."
+        )
     style = pd.DataFrame(rows).style.format(show, na_rep="")
     style = style.apply(
         lambda row: [LIVE] * len(row) if live_present and row.name == 0 else [""] * len(row),
@@ -885,7 +949,7 @@ def main() -> None:
         if any(row["status"] == "Live estimate" for row in type_snapshot_rows)
         else []
     )
-    render_snapshot_type_chart(type_snapshot_rows, chart_dates, currency, alt, trend_rows)
+    render_snapshot_type_chart(type_snapshot_rows, chart_dates, currency, alt, trend_rows, selected)
 
     # Currency comparison: express each snapshot and today's view in every currency.
     per_currency = {
@@ -895,7 +959,18 @@ def main() -> None:
     currency_rows = build_currency_rows(
         portfolio.currencies, per_currency, snapshots, live, today, TODAY_COL
     )
-    render_currency_totals(currency_rows, portfolio.currencies, live is not None, bool(excluded))
+    currency_mix_rows = build_currency_mix_rows(
+        portfolio, snapshots, ordered, included, currency, live=live
+    )
+    render_currency_totals(
+        currency_rows,
+        portfolio.currencies,
+        live is not None,
+        bool(excluded),
+        currency_mix_rows,
+        currency,
+        alt,
+    )
 
 
 if __name__ == "__main__":

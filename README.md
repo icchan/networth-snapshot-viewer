@@ -28,6 +28,9 @@ The app creates it on the first portfolio save; each portfolio is stored at
 `data/portfolios/`. A new account starts with a USD Cash asset. GitHub API and
 authentication failures are shown in the page.
 
+GitHub and local saves use the same safe YAML dumper, preserving snapshot FX
+rates with compact inline currency rows.
+
 ## Portfolios
 
 You may hold several portfolios, and each is its own YAML document in the private
@@ -571,6 +574,15 @@ Increases are green, decreases red, and zero is neutral. The oldest comparison a
 comparisons with unavailable totals stay blank. Changes use unrounded totals and
 respect asset exclusions. Underneath, the same totals are expressed in every currency
 the portfolio declares.
+
+The monthly currency/type chart labels each bar with its whole portfolio total;
+hovering a colored segment still shows that individual group's value.
+
+Under **Total in each currency**, a 100% stacked area chart shows signed
+contributions by each asset's original currency, converted to the selected
+currency and divided by the net portfolio total. Liabilities therefore appear
+as negative shares, and positive shares can exceed 100%; unavailable or zero
+net totals are omitted.
 
 The snapshot editor offers the current month and the next month. A future snapshot
 keeps its selected date, but uses the latest market data available today for missing

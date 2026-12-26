@@ -161,12 +161,13 @@ def fresh(personal):
 
 
 @pytest.mark.parametrize("live_state", ["available", "no_rates", "missing_price"])
-def test_snapshot_chart_has_currency_and_type_labels(monkeypatch, personal, live_state):
+def test_snapshot_chart_has_currency_and_type_labels(monkeypatch, live_state):
+    portfolio = load("sample")
     if live_state == "no_rates":
         MARKS["fail"] = True
     elif live_state == "missing_price":
-        latest = max(personal.snapshots, key=lambda snapshot: snapshot.date)
-        MARKS["drop"] = set(market.tickers_to_mark(personal, latest))
+        latest = max(portfolio.snapshots, key=lambda snapshot: snapshot.date)
+        MARKS["drop"] = set(market.tickers_to_mark(portfolio, latest))
     charts = []
     original = st.altair_chart
 
@@ -180,7 +181,7 @@ def test_snapshot_chart_has_currency_and_type_labels(monkeypatch, personal, live
     chart = next(
         chart for chart in charts if str(chart.get("title", "")).startswith("Monthly snapshots")
     )
-    bars, trend = chart["layer"]
+    bars, total_labels, trend = chart["layer"]
     axis = bars["encoding"]["x"]["axis"]
     check("snapshot labels stay horizontal", axis["labelAngle"] == 0)
     check("both chart layers use the same axis labels", axis == trend["encoding"]["x"]["axis"])
@@ -193,8 +194,49 @@ def test_snapshot_chart_has_currency_and_type_labels(monkeypatch, personal, live
     labels = {row.get(field) for row in rows}
     check("every stack has a currency/type label", all(isinstance(label, str) for label in labels))
     check("chart contains multiple currency/type stacks", len(labels) > 1)
+    check("totals are displayed as labels", total_labels["mark"]["type"] == "text")
+    check(
+        "labels sit at the positive stack top and show whole totals",
+        total_labels["encoding"]["y"]["field"] == "top"
+        and total_labels["encoding"]["y"]["axis"] is None
+        and total_labels["encoding"]["text"]["field"] == "total"
+        and total_labels["encoding"]["text"]["format"] == ",.0f",
+    )
+    stack_top_by_date = {}
+    for row in rows:
+        stack_top_by_date[row["date"]] = stack_top_by_date.get(row["date"], 0) + max(
+            row["value"], 0
+        )
+    label_values = chart["datasets"][total_labels["data"]["name"]]
+    label_by_date = {row["date"]: row["total"] for row in label_values}
+    expected_dates = {
+        snapshot.date
+        for snapshot in portfolio.snapshots
+        if portfolio.total_in(snapshot, "AUD") is not None
+    }
+    check(
+        "each saved snapshot has its total label",
+        set(label_by_date)
+        == expected_dates | ({"Today (live)"} if live_state == "available" else set()),
+    )
+    for snapshot in portfolio.snapshots:
+        if snapshot.date in label_by_date:
+            check(
+                f"total label matches {snapshot.date}",
+                round(label_by_date[snapshot.date]) == round(portfolio.total_in(snapshot, "AUD")),
+                str(label_by_date[snapshot.date]),
+            )
+            label_top = next(row["top"] for row in label_values if row["date"] == snapshot.date)
+            check(
+                f"total label is above positive stack {snapshot.date}",
+                label_top == stack_top_by_date[snapshot.date],
+            )
     live_rows = [row for row in rows if row["status"] == "Live estimate"]
     check("live bars require complete live values", bool(live_rows) == (live_state == "available"))
+    check(
+        "live total gets a label only when the live bar is available",
+        ("Today (live)" in label_by_date) == (live_state == "available"),
+    )
     if live_rows:
         check(
             "live bars have an explicit label",
@@ -218,6 +260,42 @@ def test_snapshot_chart_has_currency_and_type_labels(monkeypatch, personal, live
         "trend covers saved snapshots only",
         {row["date"] for row in trend_rows}
         == {row["date"] for row in rows if row["status"] == "Recorded snapshot"},
+    )
+
+
+def test_currency_total_section_has_net_share_area_chart(monkeypatch):
+    charts = []
+    original = st.altair_chart
+
+    def capture_chart(chart, *args, **kwargs):
+        charts.append(chart.to_dict())
+        return original(chart, *args, **kwargs)
+
+    monkeypatch.setattr(st, "altair_chart", capture_chart)
+    page = run()
+    check("currency area chart renders without errors", not page.exception, str(page.exception))
+    chart = next(
+        chart for chart in charts if chart.get("title") == "Net-total share by asset currency"
+    )
+    check("chart uses an area mark", chart["mark"]["type"] == "area")
+    check("signed shares stack around zero", chart["encoding"]["y"]["stack"] == "zero")
+    check(
+        "currency bands identify their source currency",
+        chart["encoding"]["color"]["field"] == "currency",
+    )
+    check(
+        "tooltips include both signed share and converted value",
+        {tooltip["field"] for tooltip in chart["encoding"]["tooltip"]}
+        >= {"share", "value", "total"},
+    )
+    area_rows = chart["datasets"][chart["data"]["name"]]
+    shares_by_date = {}
+    for row in area_rows:
+        shares_by_date[row["date"]] = shares_by_date.get(row["date"], 0) + row["share"]
+    check(
+        "each complete date's net shares add to 100%",
+        all(total == pytest.approx(1) for total in shares_by_date.values()),
+        str(shares_by_date),
     )
 
 
